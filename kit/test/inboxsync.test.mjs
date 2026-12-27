@@ -196,6 +196,17 @@ test('gmailThread: encoded-word senders and subjects read as text', () => {
   assert.equal(t.messages[0].addr, 'j@example.com')
 })
 
+test('gmailThread: only Gmail\'s SENT label makes a mail the person\'s own, not a From line with their address', () => {
+  const real = msg('m1', 'Ann <ann@example.com>', 'Can you send the numbers?')
+  const fake = msg('m2', 'Me <me@example.com>', 'Done, thanks!')
+  const t = s.gmailThread({ id: 't-from', messages: [real, fake] }, 'me@example.com')
+  assert.deepEqual(t.messages.map(m => m.fromMe), [false, false])
+  assert.equal(s.pickMessage({ messages: [real, fake] }, 'me@example.com').id, 'm2')
+  const sent = msg('m3', 'Me <me@example.com>', 'Here they are.', ['SENT'])
+  assert.deepEqual(s.gmailThread({ id: 't-sent', messages: [real, sent] }, 'me@example.com').messages.map(m => m.fromMe), [false, true])
+  assert.equal(s.pickMessage({ messages: [real, sent] }, 'me@example.com').id, 'm1')
+})
+
 test('gmailThread: the Cc header is kept next to To, and left out when the mail has none', () => {
   const mail = (id, extra) => ({
     id,
@@ -1557,3 +1568,14 @@ test('HTML mail keeps an amount separate from the paragraph that follows it', ()
     assert.ok(s.forwardBlock({ payload }).endsWith('\n\n' + text))
   }
 })
+
+for (const list of ['ul', 'ol']) {
+  test(`HTML mail starts the first ${list} item on a new line after text`, () => {
+    const html = `<li>Seats: 12<${list}><li>3 assigned</li></${list}></li>`
+    const mail = body => ({ mimeType: 'text/html', body: { data: enc(body) } })
+    const text = 'Seats: 12\n3 assigned'
+    assert.equal(s.bodyOf(mail(html)), text)
+    assert.ok(s.forwardBlock({ payload: mail(html) }).endsWith('\n\n' + text))
+    assert.equal(s.bodyOf(mail(`Seats: 12<${list}><li>3 assigned</li></${list}>`)), text)
+  })
+}

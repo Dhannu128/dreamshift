@@ -164,6 +164,7 @@ test('the style profile: the agent saves it, the person edits it, the note carri
   const conv = { id: 'x1', people: ['Ann'] };
   assert.match(inboxThreadNote('Alex', conv, fresh.find((x) => x.id === src.id)), /Sign-off: VG/);
   assert.match(inboxThreadNote('Alex', conv, fresh.find((x) => x.id === slack.id)), /Not studied yet/);
+  assert.match(inboxThreadNote('Alex', conv, fresh.find((x) => x.id === src.id)), /"replace": true/);
   assert.equal((await api('POST', `/api/inbox/sources/${src.id}/study`)).status, 200, 'study runs in a session of its own');
   const prompt = rules.styleStudyPrompt(src, 'Alex');
   for (const s of rules.STYLE_SECTIONS) assert.ok(prompt.includes(s));
@@ -743,6 +744,17 @@ test('Done by the person puts the conversation\'s session away too; back from Do
   assert.notEqual(getTask(task)?.status, 'archived');
   await api('POST', `/api/inbox/threads/${id}`, { state: 'done' });
   assert.equal(getTask(task)?.status, 'archived');
+  // The draft it stopped is over: back in the Inbox, the conversation no longer says Researching.
+  await api('POST', `/api/inbox/threads/${id}`, { state: 'needs' });
+  await until('the stopped draft to end', () => !inbox.findThread(null, id)!.researching, 5000);
+});
+
+test('Draft it for me with the Inbox manager off: a turn that fails ends "Researching" too', async () => {
+  const src = inbox.readInbox(null).sources[0];
+  assert.equal(inbox.autoOf(null).on, false);
+  const t = (await api('POST', '/api/inbox/threads', { source: src.id, ext: 'draft-fails', messages: [{ id: 'f1', from: 'Ann', at: Date.now(), text: 'The contract?' }] }, agentCtx)).body;
+  assert.equal((await api('POST', `/api/inbox/threads/${t.id}/research`)).body.task, inbox.readInbox(null).manager);
+  await until('the failed draft to end', () => !inbox.findThread(null, t.id)!.researching, 5000);
 });
 
 test('a reply that only turns on the person\'s choice gets the likeliest draft, not a wait card; nothing is sent before Send', () => {
@@ -867,6 +879,16 @@ test('a mail that comes in while the manager sorts the conversation to Done keep
   inbox.upsertThread(null, { source: source.id, ext: 'rd1', messages: [{ id: 'rd2', from: 'Ann', at: now, text: 'Oh, one more thing: can you review it today?' }] });
   assert.equal((await api('POST', `/api/inbox/threads/${t.id}`, { state: 'done', researching: false }, agentCtx)).status, 200);
   inbox.endBatch(null);
+  assert.ok(rules.managerQueue(inbox.readInbox(null), Date.now(), Infinity).some((x) => x.id === t.id));
+});
+
+test('a mail that comes in while a conversation\'s own chat drafts waits for the manager', () => {
+  const { source } = inbox.addSource(null, { channel: 'email', account: 'own-chat@example.com' });
+  const now = Date.now();
+  const t = inbox.upsertThread(null, { source: source.id, ext: 'oc1', messages: [{ id: 'oc1', from: 'Ann', at: now - 60_000, text: 'Can we meet Tuesday?' }] });
+  inbox.markResearching(null, t.id, true);
+  inbox.upsertThread(null, { source: source.id, ext: 'oc1', messages: [{ id: 'oc2', from: 'Ann', at: now, text: 'Tuesday is off, can you do Thursday?' }] });
+  inbox.updateThread(null, t.id, { draft: { text: 'Tuesday works.' } }, 'agent');
   assert.ok(rules.managerQueue(inbox.readInbox(null), Date.now(), Infinity).some((x) => x.id === t.id));
 });
 

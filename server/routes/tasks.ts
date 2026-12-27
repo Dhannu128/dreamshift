@@ -142,7 +142,7 @@ async function remindTask(ctx: Ctx, task: Task, until: number, then: Task['remin
   return {};
 }
 
-/** The provider and model for a task started from `task` (a split, a reminder, a side chat): the same as far as it
+/** The provider and model for a task started from `task` (a split, a next step, a reminder, a side chat): the same as far as it
  *  still exists. A part of an automatic task is automatic too: the router picks for it. */
 async function sameModel(task: Task): Promise<{ want: string; routed: boolean; model: string } | { error: string }> {
   const want = listProviders().some((x) => x.id === (task.provider ?? 'claude')) ? (task.provider ?? 'claude') : defaultProvider(task.owner ?? currentPerson()).provider;
@@ -151,6 +151,9 @@ async function sameModel(task: Task): Promise<{ want: string; routed: boolean; m
   if (model === null) return { error: `Pick a model for ${getProvider(want).name} first.` };
   return { want, routed, model };
 }
+
+/** Automatic for a next step's new chat, in the mode picked for `task` (none: the person's setting). */
+const routeFrom = (task: Task) => ({ route: { pick: 'pending' as const, ...(task.route?.mode ? { mode: task.route.mode } : {}) } });
 
 /**
  * A side chat (web/sidechats.ts): a session of its own in the same folder that shows as a tab of the main task, not
@@ -1647,14 +1650,13 @@ export function register(router: Router) {
             nextInFlight.add(done.id);
             try {
               if (fresh.length) {
-                const want = listProviders().some((x) => x.id === (task.provider ?? 'claude')) ? (task.provider ?? 'claude') : defaultProvider(task.owner ?? currentPerson()).provider;
-                const model = await modelFor(getProvider(want), want === (task.provider ?? 'claude') ? task.model : undefined);
-                if (model === null) return json(res, 400, { error: `Pick a model for ${getProvider(want).name} first.` });
+                const m = await sameModel(task);
+                if ('error' in m) return json(res, 400, { error: m.error });
                 // Only new tasks picked: the person's note goes to each of them (with a "here" step it goes to this task).
                 const freshNote = !here.length ? stepNote : '';
                 for (const st of fresh) {
                   const prompt = `${withNote(st.prompt ?? '', freshNote)}\n\n(Follow-up from the Dreamshift chat "${task.title}".)`;
-                  const next = createTask({ prompt, cwd: task.cwd, provider: want, model, title: st.label, place: task.place, ...origin(ctx, task.owner) });
+                  const next = createTask({ prompt, cwd: task.cwd, provider: m.want, model: m.model, title: st.label, place: task.place, ...(m.routed ? routeFrom(task) : {}), ...origin(ctx, task.owner) });
                   void sendAs(ctx, next.id, prompt, 'continue');
                   void summarize(next.id);
                   newTaskIds.push(next.id);
@@ -1701,12 +1703,11 @@ export function register(router: Router) {
           nextInFlight.add(done.id);
           let nextId: string;
           try {
-            const want = listProviders().some((x) => x.id === (task.provider ?? 'claude')) ? (task.provider ?? 'claude') : defaultProvider(task.owner ?? currentPerson()).provider;
-            const model = await modelFor(getProvider(want), want === (task.provider ?? 'claude') ? task.model : undefined);
-            if (model === null) return json(res, 400, { error: `Pick a model for ${getProvider(want).name} first.` });
+            const m = await sameModel(task);
+            if ('error' in m) return json(res, 400, { error: m.error });
             const prompt = `${withNote(step.prompt ?? '', stepNote)}\n\n(Follow-up from the Dreamshift chat "${task.title}".)`;
             // The follow-up runs in the same folder, so it belongs to the same person (whoever picked the step).
-            const next = createTask({ prompt, cwd: task.cwd, provider: want, model, title: step.label, place: task.place, ...origin(ctx, task.owner) });
+            const next = createTask({ prompt, cwd: task.cwd, provider: m.want, model: m.model, title: step.label, place: task.place, ...(m.routed ? routeFrom(task) : {}), ...origin(ctx, task.owner) });
             void sendAs(ctx, next.id, prompt, 'continue');
             void summarize(next.id);
             patchEvent(task.id, done.id, { chosen: index, newTaskId: next.id });
@@ -1728,7 +1729,8 @@ export function register(router: Router) {
           let fields: Record<string, unknown> = {};
           if (edit) {
             try {
-              fields = cardTodoFields(task.owner ?? null, done.todos[index], body);
+              // A teammate's edit: an unknown group is refused without listing the owner's groups.
+              fields = cardTodoFields(task.owner ?? null, done.todos[index], body, { names: ctx.person === (task.owner ?? null) });
             } catch (e) {
               return json(res, 400, { error: (e as Error).message });
             }
@@ -2244,7 +2246,8 @@ export function register(router: Router) {
             const cron = body.cron === undefined ? job.cron : body.cron;
             const gate = body.gate === undefined ? job.gate : patch.gate;
             const followPerson = body.cron !== undefined && body.tz === null;
-            const tz = followPerson ? personZone(task.owner) : (body.cron !== undefined ? zoneOrNull(body.tz) : null) ?? jobZone(task, job);
+            const explicitTz = body.cron !== undefined ? zoneOrNull(body.tz) : null;
+            const tz = followPerson ? personZone(task.owner) : explicitTz ?? jobZone(task, job);
             const c = checkCron(typeof cron === 'string' ? cron : '', gate, tz);
             if (!c.ok && c.why === 'often') return json(res, 400, { error: 'This cron runs more than once an hour: give the job a gate first.' });
             if (!c.ok) return json(res, 400, { error: c.why === 'one-date' ? 'This cron fires on one date only: a job repeats.' : 'Invalid cron. Use 5 fields: minute hour day-of-month month day-of-week.' });
@@ -2253,7 +2256,7 @@ export function register(router: Router) {
               patch.cron = c.cron;
               patch.nextRunAt = c.next;
               if (followPerson) patch.tz = undefined;
-              else if (tz) patch.tz = tz;
+              else if (explicitTz) patch.tz = explicitTz;
             }
           }
           updateTask(task.id, { workflow: { jobs: jobs.map((j) => (j.id === job.id ? { ...j, ...patch } : j)) } });

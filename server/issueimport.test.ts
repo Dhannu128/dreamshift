@@ -195,6 +195,23 @@ test('GitHub issues: status, priority from labels, colors, the number kept, peop
   assert.equal(keyFrom('42'), 'IMP');
 });
 
+test('GitHub import does not reuse a moved to-do key alias', () => {
+  const row = fromGithub('acme/alias-reservation', {
+    number: 1, title: 'Imported checklist', state: 'open', labels: [], assignees: [],
+    url: 'https://github.com/acme/alias-reservation/issues/1', created: '2026-03-01T00:00:00Z',
+  }, () => null);
+  const group = issues.addGroup(null, { name: row.group.name, key: row.group.key });
+  assert.equal(group.key, row.group.key);
+  const original = issues.addIssue({ person: null }, { title: 'My checklist', group: group.id });
+  issues.updateIssue({ person: null }, original.id, { group: null });
+  assert.equal(issues.findIssue(null, original.key)?.id, original.id);
+
+  assert.equal(issues.importIssues(null, [row]).added, 1);
+  const imported = issues.listIssues(null).issues.find((i) => i.ext?.github === 'acme/alias-reservation#1')!;
+  assert.equal(imported.key, `${group.key}-2`);
+  assert.equal(issues.findIssue(null, original.key)?.id, original.id);
+});
+
 test('GitHub: changing the case of the owner and repository keeps the same to-do', () => {
   const row = (repo: string) => fromGithub(repo, {
     number: 17, title: 'Launch', state: 'open', labels: [], assignees: [],
@@ -337,6 +354,11 @@ test('CSV import: unchecked completion flags keep existing to-dos open', () => {
   assert.equal(importCsv(null, csv, name).updated, 1);
   assert.deepEqual(previewCsv(csv, name).sample.map((i) => i.text), ['Plan', 'Call', 'Send']);
   assert.equal(issues.listIssues(null).issues.find((i) => i.text === 'Publish')!.status, 'done');
+});
+
+test('CSV import: a ticked "Done" column means the task is done', () => {
+  const csv = 'Name,Done\nBook flight,Yes\nPack bags,No\n';
+  assert.deepEqual(previewCsv(csv, 'Trip.csv').sample.map((i) => i.text), ['Pack bags']);
 });
 
 test('CSV import: closed rows are not added, the same file again adds nothing, a newer export closes the done ones', () => {
@@ -499,7 +521,33 @@ test('CSV import: "Unstarted" has not begun yet, like "Not started"', () => {
   assert.deepEqual(items.map((i) => i.status), ['todo', 'backlog']);
 });
 
+test('CSV import: "Inactive" does not count as active', () => {
+  assert.deepEqual(['Inactive', 'Backlog (Inactive)', 'Active', 'sprint_active'].map(csvStatus), ['todo', 'backlog', 'progress', 'progress']);
+});
+
+test('CSV import: "Unblocked", "Non-active" and "Never started" do not land in Doing', () => {
+  assert.deepEqual(['Unblocked', 'Non-active', 'Never started', 'Blocked', 'Active', 'Started'].map(csvStatus), ['todo', 'todo', 'todo', 'progress', 'progress', 'progress']);
+});
+
 test('CSV import keeps the priority code when the description negates urgency', () => {
   const rows = parseCsv('Title,Priority\nRead later,P3 - Not urgent\nReview,Non-critical\nPolish,Non-blocker\nFix,Urgent\n');
   assert.deepEqual(fromCsv(rows, 'tasks.csv').items.map((i) => i.priority), [4, 0, 0, 1]);
+});
+
+test('CSV import: Linear exports fall back from empty Project to Team and close Archived rows alongside Completed', () => {
+  const csv = [
+    'ID,Team,Title,Status,Project,Completed,Archived',
+    'ENG-101,Engineering,Ship API,In Progress,,,',
+    'ENG-102,Engineering,Old task,Todo,,,2026-12-05',
+    'ENG-103,Engineering,Add Stripe,Todo,Payments,,',
+  ].join('\n') + '\n';
+  const { items } = fromCsv(parseCsv(csv), 'linear-export.csv');
+  assert.deepEqual(
+    items.map((i) => [i.key, i.group.name, i.status]),
+    [
+      ['ENG-101', 'Engineering', 'progress'],
+      ['ENG-102', 'Engineering', 'done'],
+      ['ENG-103', 'Payments', 'backlog'],
+    ],
+  );
 });
