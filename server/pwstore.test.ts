@@ -369,3 +369,16 @@ test('cleanPasskey keeps a long user name and display name whole at 200 characte
   assert.equal(p.userName, 'a'.repeat(199));
   assert.equal(p.userDisplayName, 'd'.repeat(199));
 });
+
+test('a long password (a Google service account key as JSON) is imported and moved whole; one over the limit is refused, not cut', () => {
+  const key = JSON.stringify({ type: 'service_account', private_key: 'k'.repeat(2_350) });
+  const file = JSON.stringify({ encrypted: false, folders: [], items: [{ id: 'g1', type: 1, name: 'Google key', login: { username: 'robot', password: key } }] });
+  const r = parseImport('bitwarden_export.json', Buffer.from(file));
+  const from = pw.createVault('', { name: 'Keys', level: 'free' });
+  const to = pw.createVault('', { name: 'More keys', level: 'free' });
+  assert.equal(pw.importItems('', from.slug, r.items, r.format).added, 1);
+  const moved = pw.moveItem('', from.slug, pw.itemsOf('', from.slug)[0].id, to.slug);
+  assert.equal(pw.revealItem('', to.slug, moved.id).password, key);
+  assert.throws(() => pw.putItem('', to.slug, { id: moved.id, password: 'k'.repeat(10_001) }), /The password field of "Google key" is over 10,000 characters/);
+  assert.equal(pw.revealItem('', to.slug, moved.id).password, key);
+});

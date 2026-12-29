@@ -148,6 +148,9 @@ export type StoredVault = {
 const ID = /^[a-z0-9]{26}$/;
 const SLUG = /^[a-z0-9][a-z0-9-]{0,62}$/;
 const MAX_ITEMS = 20_000;
+const TEXT_FIELDS = ['username', 'password', 'otp', 'notes'] as const;
+/** Characters a text field holds. A password can be a whole key file: a Google service account key (JSON) is about 2,400. */
+const TEXT_MAX = { username: 2_000, password: 10_000, otp: 2_000, notes: 10_000 };
 
 // ---------- devices ----------
 
@@ -439,6 +442,11 @@ function applyItem(person: string, v: StoredVault, input: ItemInput & { id?: unk
   if (typeof input.id === 'string' && !had) throw new Error('No such item.');
   if (!had || SECRET_FIELDS.some((f) => input[f] !== undefined && input[f] !== null)) mustOpen(person, v);
   if (!had && v.items.length >= MAX_ITEMS) throw new Error(`A vault holds at most ${MAX_ITEMS} items.`);
+  // Refused, never cut, and before anything changes: a move or an import lets go of the original once its copy is saved.
+  for (const f of TEXT_FIELDS) {
+    const val = input[f];
+    if (typeof val === 'string' && val.length > TEXT_MAX[f]) throw new Error(`The ${f} field of "${str(input.title, 120)?.trim() || had?.title || 'this item'}" is over ${TEXT_MAX[f].toLocaleString('en-US')} characters: too long to keep, so nothing was saved.`);
+  }
   const kind: Kind = KINDS.includes(input.kind as Kind) ? (input.kind as Kind) : had ? had.kind : 'login';
   const it: StoredItem = had ?? { id: newIdGiven ?? newId(), kind, title: '', urls: [], hosts: [], createdAt: now, updatedAt: now, fields: {} };
   it.kind = kind;
@@ -467,13 +475,12 @@ function applyItem(person: string, v: StoredVault, input: ItemInput & { id?: unk
     else delete it.agentSet;
     forgetHeldItem(person, v.slug, it.id);
   }
-  for (const f of ['username', 'password', 'otp', 'notes'] as const) {
+  for (const f of TEXT_FIELDS) {
     const val = input[f];
     if (val === undefined || val === null) continue;
     if (typeof val !== 'string') throw new Error(`${f} must be text.`);
-    const max = f === 'notes' ? 10_000 : 2_000;
     if (val === '') delete it.fields[f];
-    else it.fields[f] = sealField(person, v, it.id, f, val.slice(0, max));
+    else it.fields[f] = sealField(person, v, it.id, f, val);
   }
   if (input.card !== undefined) {
     const c = input.card === null || input.card === '' ? null : cleanCard(input.card);

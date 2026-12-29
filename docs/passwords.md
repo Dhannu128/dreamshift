@@ -131,6 +131,10 @@ Dreamshift does not open (`ftp://`, `cmd://`) goes there too. What an import can
 files, 1Password documents, the other files of a Dashlane zip, notes over 10,000 characters, a row with nothing to
 keep) is a warning in the preview.
 
+A password and notes hold 10,000 characters each, a username and a one-time code's key 2,000. A longer one is refused,
+never cut (`TEXT_MAX` in `server/pwstore.ts`): the save or the move says so, and an import counts the item as failed, so
+the export file stays.
+
 The additional websites of a KeePass (XML) entry (`KP2A_URL`, `KP2A_URL_1`, …) become websites of the item, after its URL.
 
 An export file on the person's paired computer imports without a file picker: `preview` and `import` take
